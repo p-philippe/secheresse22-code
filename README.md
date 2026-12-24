@@ -61,3 +61,17 @@ Avis : `site/api/avis.js`, anonymes, gardés 12 mois dans un espace privé. Pour
 
 Code sous Licence publique de l'Union européenne, version 1.2 ou ultérieure (EUPL-1.2-or-later) : [LICENSE](LICENSE).
 Explications, sources et licences des données : [AVIS_DE_LICENCE.md](AVIS_DE_LICENCE.md).
+
+### Usage commercial autorisé
+
+L'EUPL permet à une entreprise de reprendre ce code, de le modifier et de vendre une offre, sans
+demander d'accord ni payer. Si elle le diffuse ou le propose en ligne, elle doit notamment :
+
+- garder les mentions d'auteur et de licence, et joindre la licence ;
+- signaler ses modifications et leur date ;
+- donner accès au code source de sa version, sous la même licence ou une licence compatible.
+
+Ce droit porte sur le code. Les données gardent la licence de leurs producteurs, détaillée dans l'avis de licence.
+
+Ce résumé n'ajoute aucune condition : seul le texte de [LICENSE](LICENSE) fait foi. Sources et licences
+des données : [AVIS_DE_LICENCE.md](AVIS_DE_LICENCE.md).
