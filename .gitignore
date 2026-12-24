@@ -1,0 +1,6 @@
+donnees/cache/
+__pycache__/
+node_modules/
+sites/
+donnees/eau*.sqlite
+!donnees/eau22.sqlite

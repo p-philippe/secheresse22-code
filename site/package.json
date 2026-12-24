@@ -1,0 +1,7 @@
+{
+  "name": "eau22",
+  "private": true,
+  "license": "EUPL-1.2-or-later",
+  "type": "module",
+  "dependencies": { "@vercel/blob": "3.0.1" }
+}

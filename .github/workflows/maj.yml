@@ -1,0 +1,79 @@
+name: Données du jour
+
+on:
+  workflow_dispatch:  # voie normale : deux départs par jour, à 5 h 12 et 8 h 04 (UTC), lancés de l'extérieur
+    inputs:
+      attendre:
+        description: Attendre la pluie de la veille (Météo-France, vers 8 h 03 UTC)
+        type: boolean
+        default: false
+  schedule:  # secours : GitHub part avec des heures de retard ou saute des départs, le premier utile suffit
+    - cron: "23 */2 * * *"
+  pull_request:
+
+permissions:
+  contents: write
+
+concurrency: donnees-${{ github.ref }}
+
+jobs:
+  maj:
+    # Départs programmés : dépôt du site seulement. Ailleurs, créer la variable MISE_A_JOUR = oui pour les activer.
+    if: github.event_name != 'schedule' || github.repository == 'p-philippe/secheresse22' || vars.MISE_A_JOUR == 'oui'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      SIM2: https://meteofrance.s3.sbg.io.cloud.ovh.net/data/REF_CC/SIM/QUOT_SIM2_latest.csv.gz
+    steps:
+      - uses: actions/checkout@v4
+      - id: fait
+        name: Déjà fait aujourd'hui ?
+        if: github.event_name == 'schedule'
+        run: |
+          # Avant 5 h (UTC), les bases du jour ne sont pas complètes.
+          if [ "$(date -u +%-H)" -lt 5 ]; then echo "oui=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # Fait si la prévision est du jour, et la pluie de la veille aussi dès que Météo-France l'a publiée.
+          grep -q "\"prevision\":\"$(date -u +%F)" site/index.html || exit 0
+          publie=$(date -u -d "$(curl -sfI --retry 3 "$SIM2" | tr -d '\r' | sed -n 's/^last-modified: //Ip')" +%F)
+          if [ "$publie" != "$(date -u +%F)" ] || grep -q "const D={\"date\":\"$(date -u -d yesterday +%F)\"" site/index.html; then echo "oui=1" >> "$GITHUB_OUTPUT"; fi
+      - name: Attendre la pluie de la veille
+        if: inputs.attendre
+        run: |
+          for i in $(seq 60); do  # 30 minutes au plus, puis mise à jour avec ce qui est paru
+            publie=$(curl -sfI "$SIM2" | tr -d '\r' | sed -n 's/^last-modified: //Ip')
+            if [ -n "$publie" ] && [ "$(date -u -d "$publie" +%F)" = "$(date -u +%F)" ]; then echo "Parue : $publie"; exit 0; fi
+            sleep 30
+          done
+          echo "::warning::Pluie de la veille pas encore parue"
+      - uses: actions/setup-python@v5
+        if: "!steps.fait.outputs.oui"
+        with:
+          python-version: "3.13"
+          cache: pip
+      - id: mois
+        run: echo "mois=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        if: "!steps.fait.outputs.oui"
+        with:
+          path: donnees/cache
+          key: bases-${{ steps.mois.outputs.mois }}-${{ hashFiles('pipeline/sources.py') }}
+      - name: Collecte, calcul, contrôle
+        if: "!steps.fait.outputs.oui"
+        run: |
+          pip install -q -r requirements.txt
+          python pipeline/construire.py --maj
+          python -m unittest discover tests
+      - name: Ouvrir la page
+        if: github.event_name == 'pull_request'
+        run: |
+          npm install --silent --no-save playwright-core
+          node tests/page.mjs site
+      - name: Mise en ligne
+        if: "!steps.fait.outputs.oui && github.event_name != 'pull_request'"
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add site/index.html donnees/eau22.sqlite
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Données du $(date -u +%F)"
+          git push

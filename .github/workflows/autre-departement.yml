@@ -1,0 +1,49 @@
+name: Carte d'un autre département
+
+# À la main : choisir un département, puis télécharger le site produit (« Artifacts », en bas de la page du calcul).
+# Sur une proposition de modification : essai sur trois départements différents, dont un sans mer et la Corse.
+on:
+  workflow_dispatch:
+    inputs:
+      departement:
+        description: Numéro du département de métropole (35, 07, 2A…)
+        required: true
+  pull_request:
+    paths: ["pipeline/**", "web/**", ".github/workflows/autre-departement.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: departement-${{ github.ref }}-${{ inputs.departement }}
+  cancel-in-progress: true
+
+jobs:
+  carte:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        departement: ${{ fromJSON(github.event_name == 'pull_request' && '["35","63","2A"]' || format('["{0}"]', inputs.departement)) }}
+    env:
+      DEPARTEMENT: ${{ matrix.departement }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -q -r requirements.txt
+      - run: /usr/bin/time -f "Durée %E, mémoire %M Ko" python pipeline/construire.py --maj --departement "$DEPARTEMENT"
+      - name: Ouvrir la page
+        run: |
+          npm install --silent --no-save playwright-core
+          node tests/page.mjs "sites/${DEPARTEMENT^^}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: carte-${{ matrix.departement }}
+          path: |
+            sites/
+            donnees/eau*.sqlite
+            !donnees/eau22.sqlite
