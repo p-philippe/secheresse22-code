@@ -35,11 +35,11 @@ jobs:
           # Fait si la prévision est du jour, et la pluie de la veille aussi dès que Météo-France l'a publiée.
           grep -q "\"prevision\":\"$(date -u +%F)" site/index.html || exit 0
           publie=$(date -u -d "$(curl -sfI --retry 3 "$SIM2" | tr -d '\r' | sed -n 's/^last-modified: //Ip')" +%F)
-          if [ "$publie" != "$(date -u +%F)" ] || grep -q "const D={\"date\":\"$(date -u -d yesterday +%F)\"" site/index.html; then echo "oui=1" >> "$GITHUB_OUTPUT"; fi
+          if [ "$publie" != "$(date -u +%F)" ] || grep -q "\"sim2\":\"$(date -u -d yesterday +%F)\"" site/index.html; then echo "oui=1" >> "$GITHUB_OUTPUT"; fi
       - name: Attendre la pluie de la veille
         if: inputs.attendre
         run: |
-          for i in $(seq 60); do  # 30 minutes au plus, puis mise à jour avec ce qui est paru
+          for i in $(seq 20); do  # 10 minutes au plus, puis mise à jour avec ce qui est paru
             publie=$(curl -sfI "$SIM2" | tr -d '\r' | sed -n 's/^last-modified: //Ip')
             if [ -n "$publie" ] && [ "$(date -u -d "$publie" +%F)" = "$(date -u +%F)" ]; then echo "Parue : $publie"; exit 0; fi
             sleep 30

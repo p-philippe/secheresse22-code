@@ -27,6 +27,7 @@ la date. Licences relevées le 24 décembre 2026.
 | Données | Producteur | Licence |
 |---|---|---|
 | Pluie, évaporation et humidité du sol (SIM2) | Météo-France | Licence ouverte 2.0 |
+| Pluie des stations (données climatologiques de base), quand SIM2 est en retard | Météo-France | Licence ouverte 2.0 |
 | Pluie prévue (ARPEGE 0,1°) | Météo-France | Licence ouverte 2.0 |
 | Restrictions d'eau (VigiEau) | Ministère de la Transition écologique | Licence ouverte 2.0 |
 | Cours d'eau (BD Topage) | Système d'information sur l'eau (Sandre, IGN, OFB) | Licence ouverte 2.0 |

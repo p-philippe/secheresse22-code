@@ -1,7 +1,10 @@
 {
+  "ignoreCommand": "case \"$VERCEL_ENV:$VERCEL_GIT_COMMIT_MESSAGE\" in *\"[apercu]\"*) exit 1;; preview:*) exit 0;; *) exit 1;; esac",
   "regions": ["cdg1"],
   "headers": [{ "source": "/(.*)", "headers": [
     { "key": "X-Content-Type-Options", "value": "nosniff" },
-    { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }
+    { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+    { "key": "X-Frame-Options", "value": "DENY" },
+    { "key": "Content-Security-Policy", "value": "frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'" }
   ] }]
 }

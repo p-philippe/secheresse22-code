@@ -14,6 +14,7 @@ from contextlib import closing
 
 import pandas as pd
 
+import relais
 import territoire
 
 HUBEAU = "https://hubeau.eaufrance.fr/api"
@@ -292,6 +293,23 @@ def ciel_recent(zone):
     return df[dans_zone(df, zone)]
 
 
+def pluviometres(codes):
+    """Pluie des 30 derniers jours par jour et par station (mm), et position des stations : fichier du jour, complété par le fichier horaire."""
+    debut = int((pd.Timestamp.now() - pd.Timedelta(days=30)).strftime("%Y%m%d"))
+
+    def lire(jeu, prefixe, suffixe, date, valeur, code):
+        # « periode_2 » écarte le fichier « avant-1949 », que l'ordre des titres mettrait en dernier
+        url = ressource(jeu, lambda t: t.startswith(f"{prefixe}_departement_{code}_periode_2") and t.endswith(suffixe))
+        t = pd.read_csv(io.BytesIO(telecharger(url)), sep=";", compression="gzip", usecols=["NUM_POSTE", "LAT", "LON", date, valeur])
+        return t[t[date] >= (debut * 100 if date == "AAAAMMJJHH" else debut)].dropna(subset=[valeur])
+
+    q = pd.concat(lire("6569b51ae64326786e4e8e1a", "QUOT", "_RR-T-Vent", "AAAAMMJJ", "RR", c) for c in codes)
+    h = pd.concat(lire("6569b4473bedf2e7abad3b72", "HOR", "", "AAAAMMJJHH", "RR1", c) for c in codes)
+    jours = q.assign(jour=pd.to_datetime(q["AAAAMMJJ"].astype(str))).set_index(["jour", "NUM_POSTE"])["RR"].unstack()
+    lieux = pd.concat([q, h])[["NUM_POSTE", "LAT", "LON"]].drop_duplicates("NUM_POSTE").set_index("NUM_POSTE")
+    return jours.combine_first(relais.par_heure(h)), lieux
+
+
 def pluie_jours(annee, mois, zone):
     """Pluie de chaque jour d'un mois passé (mm) : ce mois est extrait du fichier de l'année, qui pèse 140 Mo."""
     brut = io.BytesIO(telecharger(f"{METEO}/SIM/QUOT_SIM2_{annee}.csv.gz"))
@@ -352,8 +370,17 @@ def tout_collecter(rafraichir=False):
         futurs |= {n: pool.submit(avec_cache, n, f, False) for n, f in lents.items()}
         resultats = fixes | {n: f.result() for n, f in futurs.items()}
     resultats = {n: v for n, v in resultats.items() if v is not None}
+    # SIM2 en retard : la pluie des stations du département et de ses voisins prend le relais.
+    resultats["sim2"] = str(resultats["ciel_recent"]["DATE"].max())
+    codes = [territoire.ici.code] + [f["properties"]["code_insee"] for f in resultats["voisins"] if f["properties"]["code_insee"]]
+    resultats["ciel_recent"] = relais.complete(resultats["ciel_recent"], g, lambda: avec_cache("pluviometres", lambda: pluviometres(codes), rafraichir),
+                                               pd.Timestamp.now("UTC").tz_localize(None))
     # Le cumul sur douze mois commence en cours de mois, un an avant le dernier jour connu.
     dernier = pd.Timestamp(str(resultats["ciel_recent"]["DATE"].max()))
     a, m = dernier.year - 1, dernier.month
     resultats["pluie_jours"] = avec_cache(f"pluie_jours_{a}_{m:02}", lambda: pluie_jours(a, m, zone), False)
+    # Les trois derniers mois commencent eux aussi en cours de mois, avant le premier jour du fichier récent.
+    debut = dernier - pd.Timedelta(days=89)
+    a, m = debut.year, debut.month
+    resultats["pluie_3_mois"] = avec_cache(f"pluie_jours_{a}_{m:02}", lambda: pluie_jours(a, m, zone), False)
     return resultats | {"piezometres": piezos, "stations_hydro": hydros}

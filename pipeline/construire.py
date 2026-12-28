@@ -96,7 +96,7 @@ def sans_normale(serie, libelle):
     return serie | {c: [None] * len(serie[c]) for c in "mkqb" if c in serie} | {"r": 1, "a": serie["a"] | {"z": [], "s": []}}
 
 
-def bloc_avenir(niveau, mois, recent, date):
+def bloc_avenir(niveau, mois, recent, premier_mois, date):
     """Prévision à trois mois d'une nappe, essais sur les années passées, et part de chaque pluie."""
     m = mois.set_index(pd.PeriodIndex(mois["DATE"].astype(str), freq="M")).sort_index()
     r = recent.set_index(pd.to_datetime(recent["DATE"].astype(str))).sort_index()
@@ -105,6 +105,7 @@ def bloc_avenir(niveau, mois, recent, date):
     if prevu is None:
         return None, [], None
     essais = modele.essais(nappe)
+    prevu["t"] = modele.pluie_passee(nappe, ind.pluie_par_jour(premier_mois))
     return (prevu | ({"m": round(float(np.median([e[3] for e in essais])), 2)} if essais else {}), essais,
             modele.parts_des_pluies(nappe))
 
@@ -123,7 +124,13 @@ def bilan_pluies(nappes):
     return modele.probabilites(np.mean(parts, 0)) if parts else None
 
 
-def bloc_stations(collecte, mois, date):
+def dernier_jour(debits, date):
+    """Dernier jour mesuré par au moins la moitié des stations, sans attendre la pluie ; jamais avant la date commune."""
+    jours = pd.Series([x.index[-1] for x in debits if len(x) and (date - x.index[-1]).days <= 20])
+    return max(date, jours.quantile(0.5, interpolation="lower")) if len(jours) else date
+
+
+def bloc_stations(collecte, mois, date, date_rivieres):
     grille = collecte["mailles"]["mailles"]
     rivieres, nappes, avenir = [], [], []
     vues = set()
@@ -133,7 +140,7 @@ def bloc_stations(collecte, mois, date):
             continue
         vues.add(site)
         nom = re.sub(r" \[.*?\]", "", s["libelle_site"])
-        serie = ind.serie_station(x, date, 3) | {"a": ind.annee(x[:date], ind.periodes(date)[0].start_time, collecte["seuils"].get(site, {}), 3)}
+        serie = ind.serie_station(x, date, 3, date_rivieres) | {"a": ind.annee(x[:date_rivieres], ind.periodes(date)[0].start_time, collecte["seuils"].get(site, {}), 3)}
         rivieres.append(point(s["longitude_station"], s["latitude_station"], c=site, n=nom, **sans_normale(serie, s["libelle_station"])))
     for p in collecte["piezometres"]:
         x = collecte[f"nappe_{p['code_bss'].replace('/', '_')}"]
@@ -144,7 +151,7 @@ def bloc_stations(collecte, mois, date):
         nappes.append(point(lon, lat, c=p["code_bss"], n=p["nom_commune"], **ind.serie_station(niveau, date, 2)))
         maille = grille.iloc[proche(grille, lon, lat)]
         ici = lambda t: t[(t["LAMBX"] == maille["LAMBX"]) & (t["LAMBY"] == maille["LAMBY"])]
-        avenir.append((niveau, ici(mois), ici(collecte["ciel_recent"]), date))
+        avenir.append((niveau, ici(mois), ici(collecte["ciel_recent"]), ici(collecte["pluie_3_mois"]), date))
         passe = ind.meme_saison(niveau.asfreq("D"), niveau.index[-1])
         if nappes[-1]["k"][-1] is not None and niveau.iloc[-1] < passe.min():
             nappes[-1]["z"] = int(passe.index[0].year)
@@ -172,10 +179,11 @@ def calculer(collecte):
     mois = pd.concat(v for n, v in collecte.items() if n.startswith("mois_"))
     prevu = ind.tranches(collecte["prevision"]["heures"], collecte["prevision"]["depart"])
     communes = bloc_communes(collecte)
-    rivieres, nappes = bloc_stations(collecte, mois, date)
+    date_rivieres = dernier_jour([x for n, x in collecte.items() if n.startswith("hydro_")], date)
+    rivieres, nappes = bloc_stations(collecte, mois, date, date_rivieres)
     date_petits, petits = bloc_petits(collecte)
     eaux = [f for f in collecte["cours_eau"] if f["geometry"] and f["properties"]["TopoOH"] and longueur_km(f["geometry"]) >= 18]
-    d = {"date": str(date.date()), "periodes": [str(p) for p in ind.periodes(date)] + ["30j", "jour"], "communes": communes,
+    d = {"date": str(date.date()), "sim2": str(pd.Timestamp(collecte["sim2"]).date()), "date_rivieres": str(date_rivieres.date()), "periodes": [str(p) for p in ind.periodes(date)] + ["30j", "jour"], "communes": communes,
          "mailles": ind.ciel(mois, recent, collecte["pluie_jours"], collecte["mailles"]["mailles"], date),
          "rivieres": rivieres, "nappes": nappes, "essais": bilan_essais(nappes), "chances": bilan_pluies(nappes),
          "petits": petits, "date_petits": date_petits,
@@ -226,10 +234,17 @@ def ecrire_base(d, grille):
     return len(mesures)
 
 
+# Propres à eau22.vercel.app : la copie d'un autre département a son éditeur et son hébergeur, à indiquer par lui.
+MENTIONS = ("<h3>Mentions légales</h3><p>Ce site est édité à titre non professionnel par un particulier, qui a choisi de rester anonyme comme la loi le permet. "
+            "Hébergeur : Vercel Inc., 440 N Barranca Avenue #4133, Covina, CA 91723, États-Unis. Pour toute remarque : bouton « Votre avis ».</p>")
+
+
 def ecrire_page(texte):
     """Remplit le modèle web/page.html ; un autre département reçoit aussi les icônes et les réglages du site."""
     ici, modele_page = territoire.ici, (territoire.RACINE / "web" / "page.html").read_text(encoding="utf-8")
-    sortie = modele_page.replace("__NUMERO__", ici.code).replace("__NOM__", ici.nom).replace("/*DONNEES*/null", texte.replace("</", "<\\/"))
+    sortie = modele_page.replace("__NUMERO__", ici.code).replace("__NOM__", ici.nom)
+    sortie = sortie.replace("__MENTIONS__", MENTIONS if ici.code == "22" else "")
+    sortie = sortie.replace("/*DONNEES*/null", texte.replace("</", "<\\/"))
     ici.site.mkdir(parents=True, exist_ok=True)
     (ici.site / "index.html").write_text(sortie, encoding="utf-8")
     if ici.code != "22":

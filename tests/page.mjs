@@ -41,6 +41,12 @@ for (const b of await page.$$('nav button')) {
   const e = await page.evaluate(() => ({points: document.querySelectorAll('#pts > *').length, leg: document.getElementById('leg').innerText.replace(/\s+/g, ' ')}));
   console.log((await b.innerText()).replace(/\s+/g, ' '), '|', e.points, 'points |', e.leg);
 }
+// Frise : 12 mois, puis les 30 derniers jours, puis le dernier jour pour les rivières seulement
+for (const [k, attendu] of [['riv', 2], ['nap', 1], ['pluie', 1], ['cumul', 1]]) {
+  await page.click(`nav [data-k=${k}]`);
+  const [barres, recentes] = await page.evaluate(() => ['#frise button', '#frise .rec'].map(s => document.querySelectorAll(s).length));
+  if (barres != 12 + attendu || recentes != attendu) fautes.push(`frise ${k} : ${barres} barres, dont ${recentes} récentes`);
+}
 // Fiche d'une commune, puis tous les textes de la notice
 await page.fill('#q', await page.evaluate(() => document.querySelector('#noms option').value));
 await page.press('#q', 'Enter');

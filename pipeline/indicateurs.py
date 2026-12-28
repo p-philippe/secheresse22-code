@@ -79,9 +79,12 @@ def annee(x, depart, seuils, chiffres):
             "t": arrondi(trois.iloc[-1]), "s": [[a, seuils[a], int((trois < seuils[a]).sum())] for a in sorted(seuils)]}
 
 
-def serie_station(x, date, chiffres):
-    """Valeur, médiane, classe et rang d'une station pour chaque période, puis le suivi jour par jour."""
-    x = x[x.index <= date].asfreq("D")
+def serie_station(x, date, chiffres, dernier=None):
+    """Valeur, médiane, classe et rang d'une station pour chaque période, puis le suivi jour par jour.
+
+    date : fin des périodes, la même pour toutes les couches. dernier : fin du suivi, si la mesure va plus loin que la pluie.
+    """
+    complet, x = x, x[x.index <= date].asfreq("D")
     mensuel = x.resample("MS").agg(["mean", "count"])
     mensuel = mensuel["mean"].where(mensuel["count"] >= 20)
     cases = []
@@ -93,7 +96,8 @@ def serie_station(x, date, chiffres):
     passe = glisse[(glisse.index.month == date.month) & (glisse.index.day == date.day) & (glisse.index.year < date.year)].dropna()
     v = glisse.asof(date) if (date - x.index[-1]).days <= 20 else np.nan
     cases.append((*_case(v, passe, chiffres), rang(v, passe)))
-    cas, suivi = serie_jour(x, date, chiffres)
+    dernier = dernier or date
+    cas, suivi = serie_jour(complet[complet.index <= dernier], dernier, chiffres)
     cases.append(cas)
     return dict(zip("vmkq", (list(t) for t in zip(*cases)))) | suivi
 
@@ -141,6 +145,11 @@ def cumul_douze_mois(mois, recent, avant, date):
     reste = 1 - date.day / courant.days_in_month
     passe = douze + reste * (mois.shift(12) - mois)
     return cases + [_case(valeur, de_saison(passe, courant), 0)]
+
+
+def pluie_par_jour(t):
+    """Pluie de chaque jour d'une maille, neige comprise."""
+    return pd.Series((t["PRENEI"] + t["PRELIQ"]).to_numpy(), pd.to_datetime(t["DATE"].astype(str))).sort_index()
 
 
 def ciel(mois, recent, avant, grille, date):

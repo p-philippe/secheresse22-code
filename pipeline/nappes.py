@@ -215,6 +215,19 @@ def prevoit(nappe):
             "p": [round(t) for t in totaux], "a": round(float(pluie[-1]))}
 
 
+def pluie_passee(nappe, premier_mois):
+    """Pluie des trois derniers mois (90 jours finissant au dernier jour connu) et sa normale, en mm.
+
+    premier_mois : pluie de chaque jour du mois où commencent ces 90 jours ; les mois suivants sont complets dans nappe.p.
+    Normale : médiane des mêmes jours des années passées, où le premier et le dernier mois comptent au prorata de leurs jours.
+    """
+    fin, debut = nappe.jours[-1], nappe.jours[-JOURS]
+    suivants = nappe.p[nappe.jours >= (debut.to_period("M") + 1).start_time].sum()
+    fins = [(fin - pd.DateOffset(years=fin.year - a) - nappe.jours[0]).days + 1 for a in range(nappe.jours[0].year, fin.year)]
+    passe = [nappe.p[k - JOURS:k].sum() for k in fins if k >= JOURS]
+    return [round(float(premier_mois[debut:].sum() + suivants)), round(float(np.median(passe)))]
+
+
 def essais(nappe):
     """Rejoue chaque année passée à la même saison sans la montrer au recalage, avec la quantité de pluie vraiment tombée.
 

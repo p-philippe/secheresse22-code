@@ -15,6 +15,7 @@ sys.path.insert(0, str(RACINE / "pipeline"))
 import construire
 import indicateurs as ind
 import nappes as modele
+import relais
 import sources
 import territoire
 
@@ -53,6 +54,19 @@ class Calculs(unittest.TestCase):
         x.iloc[-1] = 3.0
         s = ind.serie_station(x, jours[-1], 2)
         self.assertEqual((s["k"][-2:], s["q"][-1], s["dj"], s["j"][-2:], len(s["b"])), ([0, 4], 100, "2027-01-05", [0.2, 3.0], 31))
+
+    def test_rivieres_sans_attendre_la_pluie(self):
+        """Pluie en retard de deux jours : le suivi va jusqu'au dernier débit, les périodes s'arrêtent à la pluie."""
+        jours = pd.date_range("2000-01-01", "2027-01-01")
+        x, date = pd.Series(np.arange(len(jours), dtype=float), jours), pd.Timestamp("2026-12-30")
+        s, avant = ind.serie_station(x, date, 2, jours[-1]), ind.serie_station(x, date, 2)
+        self.assertEqual((s["dj"], s["v"][-1]), ("2027-01-01", x.iloc[-1]))
+        self.assertEqual((avant["dj"], avant["v"][-1]), ("2026-12-30", x[date]))
+        self.assertEqual(s["v"][:-1], avant["v"][:-1])
+        stations = [x, x, x[:-1], x[:"2026-11-01"]]  # une station en retard, une arrêtée
+        self.assertEqual(construire.dernier_jour(stations, date), jours[-1])
+        self.assertEqual(construire.dernier_jour([x[:-2], x[:-2], x], date), date)
+        self.assertEqual(construire.dernier_jour([x[:-5]], date), date)
 
     def test_seuils_de_secheresse(self):
         """Le seuil porte sur la moyenne de trois jours : un seul jour bas ne compte pas."""
@@ -93,6 +107,69 @@ class Calculs(unittest.TestCase):
         c = ind.cumul_douze_mois(pluie, un_an("2026-10-01", "2026-11-30"), un_an("2025-11-01", "2025-11-30"), pd.Timestamp("2026-11-30"))
         self.assertEqual((len(c), c[-1]), (13, c[-2]))
         self.assertEqual(ind.cumul_douze_mois(pluie, un_an("2024-01-01", "2024-02-28"), un_an("2023-02-01", "2023-02-28"), pd.Timestamp("2024-02-28"))[-1][0], 337 * 2 + 28 * 3)
+
+
+class Relais(unittest.TestCase):
+    """SIM2 en retard : la pluie des stations prolonge le dernier fichier."""
+    @classmethod
+    def setUpClass(cls):
+        hasard, jours = np.random.default_rng(2), pd.date_range("2026-10-25", "2026-12-23")
+        cls.mailles = pd.DataFrame({"LAMBX": [1, 1, 2], "LAMBY": [1, 2, 1], "lat": [48.2, 48.5, 48.8], "lon": [-3.4, -2.9, -2.3]})
+        cls.pluie = hasard.gamma(0.5, 8, (len(jours) + 3, 3))
+        sol = [np.array([0.5, 0.6, 0.7])]
+        for eau in cls.pluie[1:]:  # sol fabriqué : la pluie le remplit, il se vide un peu
+            sol.append(sol[-1] + 0.01 * eau * (1.2 - sol[-1]) - 0.02 * sol[-1])
+        cls.sol = np.array(sol)
+        dix = pd.DataFrame(cls.sol).rolling(10, min_periods=1).mean().to_numpy()
+        cls.indice = 4 * (dix - 0.8)
+        cls.recent = pd.concat([cls.mailles[["LAMBX", "LAMBY"]].assign(DATE=int(j.strftime("%Y%m%d")), PRENEI=0.0, PRELIQ=cls.pluie[i], ETP=0.5,
+                                SWI=cls.sol[i], SSWI_10J=cls.indice[i]) for i, j in enumerate(jours)], ignore_index=True)
+        cls.lieux = pd.DataFrame({"LAT": 48 + np.arange(12) / 12, "LON": -3.5 + np.arange(12) / 8}, index=range(12))
+        cls.mesures = pd.DataFrame(5.0, pd.date_range("2026-12-01", "2026-12-25"), range(12))
+        cls.midi = pd.Timestamp("2026-12-26 12:00")
+
+    def test_sol_prolonge(self):
+        """Le sol et son indice suivent la pluie, et les jours connus ne bougent pas."""
+        s = relais.prolonge(self.recent, self.mailles, list(self.pluie[-3:]))
+        pd.testing.assert_frame_equal(s[:len(self.recent)], self.recent)
+        ajout = s[len(self.recent):]
+        self.assertEqual(ajout["DATE"].unique().tolist(), [20261224, 20261225, 20261226])
+        np.testing.assert_allclose(ajout["PRELIQ"], self.pluie[-3:].ravel())
+        np.testing.assert_allclose(ajout["SWI"], self.sol[-3:].ravel(), atol=0.01)
+        np.testing.assert_allclose(ajout["SSWI_10J"], self.indice[-3:].ravel(), atol=0.1)
+
+    def test_pluie_interpolee(self):
+        self.assertTrue(np.allclose(relais.interpole(self.mesures.iloc[0], self.lieux, self.mailles), 5))
+        m = pd.Series(np.arange(12.0))
+        m[3] = np.nan  # station muette : ignorée
+        v = relais.interpole(m, self.lieux, self.mailles)
+        self.assertTrue(np.isfinite(v).all() and v[0] < v[1] < v[2])
+
+    def test_jour_climatologique(self):
+        """De 6 h à 6 h : la mesure finie à 7 h ouvre le jour, celle finie à 6 h ferme la veille. Trop d'heures manquantes : pas de total."""
+        heures = pd.date_range("2026-12-24 07:00", "2026-12-26 04:00", freq="h")
+        h = pd.DataFrame({"NUM_POSTE": 1, "AAAAMMJJHH": heures.strftime("%Y%m%d%H").astype(int), "RR1": 1.0})
+        self.assertEqual(relais.par_heure(h)[1].tolist(), [24, 22])
+        self.assertEqual(relais.par_heure(h[:-2])[1].tolist(), [24])
+
+    def test_jours_ajoutes(self):
+        """Sans trou, avec assez de stations, sept jours au plus."""
+        n = lambda dernier, m=self.mesures: len(relais.jours_suivants(m, pd.Timestamp(dernier)))
+        self.assertEqual((n("2026-12-23"), n("2026-12-25"), n("2026-12-10")), (2, 0, 7))
+        troue = self.mesures.copy()
+        troue.loc["2026-12-24", :4] = np.nan
+        self.assertEqual(n("2026-12-23", troue), 0)
+
+    def test_quand_le_relais_part(self):
+        lire = lambda: (self.mesures, self.lieux)
+        fin = lambda *a: relais.complete(self.recent, self.mailles, *a)["DATE"].max()
+        self.assertEqual(fin(lire, self.midi), 20261225)
+        self.assertEqual(fin(lire, pd.Timestamp("2026-12-24 09:00")), 20261223)  # SIM2 à l'heure
+        self.assertEqual(fin(lire, pd.Timestamp("2026-12-25 05:12")), 20261223)  # avant la parution de 8 h : rien d'anormal
+
+        def panne():
+            raise OSError("stations illisibles")
+        self.assertEqual(fin(panne, self.midi), 20261223)
 
 
 class Territoires(unittest.TestCase):
@@ -175,6 +252,14 @@ class NappesTroisMois(unittest.TestCase):
         self.assertEqual(e["p"], [round(np.median(totaux) * part) for part in (0.75, 1, 1.25)])
         self.assertEqual(e["a"], round(self.nappe.p[i - 364:i - 274].sum()))
 
+    def test_pluie_des_trois_derniers_mois(self):
+        """90 jours finissant le 21 décembre : du 23 septembre au 21 décembre, avec les vrais jours de septembre."""
+        septembre = pd.Series(1.0, pd.date_range("2026-09-01", "2026-09-30"))
+        mm, normale = modele.pluie_passee(self.nappe, septembre)
+        self.assertEqual(mm, round(8 + self.pluie["2026-10":].sum()))
+        p = pd.Series(self.nappe.p, self.nappe.jours)
+        self.assertEqual(normale, round(np.median([p[f"{a}-09-23":f"{a}-12-21"].sum() for a in range(1991, 2026)])))
+
     def test_pluie_minimale(self):
         """Avec cette pluie, le risque demandé est atteint ; avec un peu moins, il est dépassé. Plus de sûreté demande plus de pluie."""
         i = len(self.nappe.jours) - 1
@@ -236,10 +321,17 @@ class Livraison(unittest.TestCase):
         d = self.d
         self.assertEqual(len(d["communes"]), 344)
         self.assertEqual(len(d["periodes"]), 14)
+        self.assertGreaterEqual(d["date_rivieres"], d["date"])
+        self.assertLessEqual(d["sim2"], d["date"])
+        self.assertLessEqual(pd.Timestamp(d["date"]) - pd.Timestamp(d["sim2"]), pd.Timedelta(days=relais.JOURS_MAX))
         for couche in d["mailles"].values():
             self.assertTrue(all(len(s["v"]) == 13 and None not in s["v"] for s in couche))
         for n, mini in (("rivieres", 25), ("nappes", 10), ("petits", 1)):
             self.assertGreaterEqual(len(d[n]), mini)
+
+    def test_mentions_legales(self):
+        page = (RACINE / "site" / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(page.count(construire.MENTIONS), 1)
 
     def test_prevision_par_tranches(self):
         for c in self.d["communes"]:
@@ -269,6 +361,7 @@ class Livraison(unittest.TestCase):
         for r in self.d["rivieres"]:
             a = r["a"]
             self.assertEqual(str((pd.Timestamp(a["d"]) + pd.Timedelta(days=len(a["v"]) - 1)).date()), r["dj"])
+            self.assertLessEqual(r["dj"], self.d["date_rivieres"])
             s = {ans: (debit, jours) for ans, debit, jours in a["s"]}
             if len(s) == 2:
                 self.assertTrue(0 < s[10][0] < s[5][0] and s[10][1] <= s[5][1], r["n"])
@@ -293,6 +386,7 @@ class Livraison(unittest.TestCase):
         self.assertTrue(prevues)
         for p in prevues:
             self.assertTrue(all(0 <= s[0] <= 100 and len(s[1]) == 6 for s in p["e"]["s"]), p["n"])
+            self.assertTrue(all(v > 0 for v in p["e"]["t"]), p["n"])
             self.assertTrue(0 < p["e"]["p"][0] < p["e"]["p"][1] < p["e"]["p"][2])
             for (risque, _), pluie in zip(p["e"]["s"], (75, 100, 125)):  # l'état montré sur la carte suit le risque
                 basse, normale = p["e"]["b"] is None or pluie < p["e"]["b"], p["e"]["r"] is not None and pluie >= p["e"]["r"][1]
@@ -308,6 +402,12 @@ class Livraison(unittest.TestCase):
             self.assertTrue(not prevues or sum(self.d["chances"]) == 100)
             self.assertEqual({(p["c"], *(p["e"]["r"] or [None] * 4)) for p in prevues}, set(b.execute("SELECT * FROM nappes_pluie_minimale")))
             self.assertEqual(sum(n for n, _ in self.d["essais"]["n"]), b.execute("SELECT count(*) FROM nappes_essais").fetchone()[0])
+
+    def test_entetes_de_securite(self):
+        regles = json.loads((RACINE / "site" / "vercel.json").read_text())["headers"]
+        entetes = {h["key"].lower(): h["value"] for r in regles if r["source"] == "/(.*)" for h in r["headers"]}
+        self.assertIn("frame-ancestors 'none'", entetes["content-security-policy"])
+        self.assertEqual((entetes["x-frame-options"], entetes["x-content-type-options"]), ("DENY", "nosniff"))
 
     def test_mailles_des_communes(self):
         c = self.d["communes"]
