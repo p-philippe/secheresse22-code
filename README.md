@@ -62,6 +62,11 @@ Site : dossier `site/`, hébergé sur Vercel. `site/index.html` est produit par 
 Avis : `site/api/avis.js`, anonymes, gardés 12 mois dans un espace privé. Pour les relire, ouvrir
 `/api/avis` à l'adresse technique du déploiement (connexion Vercel demandée).
 
+## Aperçus Vercel
+
+Pour ménager les 10 Go de l'offre gratuite, Vercel ne construit que `main` (`ignoreCommand` de `site/vercel.json`). Pour obtenir l'adresse d'essai
+d'une branche, écrire `[apercu]` dans le message de son dernier commit.
+
 ## Licence
 
 Code sous Licence publique de l'Union européenne, version 1.2 ou ultérieure (EUPL-1.2-or-later) : [LICENSE](LICENSE).
