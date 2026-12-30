@@ -5,7 +5,8 @@ Carte de l'eau des Côtes-d'Armor : <https://eau22.vercel.app>
 | Indicateur | Base ouverte | Pas de temps |
 |---|---|---|
 | Pluie tombée, pluie sur 12 mois, humidité du sol | Météo-France SIM2 (data.gouv.fr) | jour |
-| Pluie prévue à 4 jours, par tranches de 3 h | Météo-France ARPEGE (data.gouv.fr) | 6 h |
+| Pluie prévue à 4 jours, par tranches de 3 h | Météo-France (AROME, ARPEGE), via Open-Meteo, puis modèles plus larges au-delà de 4 jours environ, lu par le connecteur Crues 22 ; en secours : Météo-France ARPEGE (data.gouv.fr) | 1 h |
+| Rivières, débit en direct | Hub'Eau, lu par le connecteur Crues 22 ; le navigateur interroge Hub'Eau si la lecture manque | à l'ouverture d'une fiche |
 | Rivières (jour, 30 jours, 12 mois) | Hub'Eau hydrométrie, stations et seuils de sécheresse de la DREAL Bretagne (hydrologie-bretagne.fr) | jour |
 | Nappes (30 jours, 12 mois ; dernière mesure dans la fiche) | Hub'Eau piézométrie | jour |
 | Ruisseaux | Hub'Eau ONDE | campagne |
@@ -14,18 +15,7 @@ Carte de l'eau des Côtes-d'Armor : <https://eau22.vercel.app>
 | Restrictions : eau du robinet, de rivière, de nappe | VigiEau (data.gouv.fr) | jour |
 | Communes, départements, cours d'eau | geo.api.gouv.fr, IGN Admin Express, BD Topage | |
 
-## Autre département
-
-```
-python pipeline/construire.py --maj --departement 35
-```
-
-Le site est écrit dans `sites/35/`, la base dans `donnees/eau35.sqlite`. Départements de métropole, sauf Paris et la petite
-couronne. Seuils de sécheresse des rivières : Bretagne seulement. Pays voisins : non dessinés, ils ont la couleur de la mer.
-Sans ordinateur : onglet Actions de votre copie du dépôt, « Carte d'un autre département ».
-Avec un assistant IA : <https://eau22.vercel.app/procedure.html>.
-
-## Côtes-d'Armor
+## Calcul
 
 Très bas : moins de 10 % des années passées. Bas : moins de 30 %. Haut : plus de 70 %. Très haut : plus de 90 %.
 
@@ -35,6 +25,15 @@ python pipeline/construire.py --maj     # données du jour
 python -m unittest discover tests
 ```
 
+Nappes : la série journalière de Hub'Eau peut avoir plus d'une semaine de retard. Les derniers jours viennent de ses mesures
+en direct : le plus haut niveau de chaque jour fini, égal à la valeur journalière sur 31 ou 32 jours communs pour les 12 nappes
+(à 5 mm près, 30 décembre 2026). Sans concordance, ou sans réponse, la série journalière reste seule.
+
+Toutes les mesures (débits, nappes, pluie et sols SIM2, pluie prévue, pluie des stations, ruisseaux, seuils de sécheresse,
+restrictions) sont lues par le connecteur Crues 22. S'il ne répond pas, si sa lecture a plus de 26 heures, ou si ses restrictions
+ne sont pas celles du jour, le programme lit la source lui-même ; `lectures_directes` dans `site/etat.json` le dit.
+Fond de carte (communes et population, départements voisins, cours d'eau) et grille SIM2 : lus à leur source une fois par mois.
+
 Nappes dans 3 mois (`pipeline/nappes.py`) : un bilan d'eau par nappe (sol, recharge, vidange), qui part du dernier niveau
 mesuré. Pluie normale : médiane des mêmes 3 mois depuis 1991 ; faible : −25 % ; forte : +25 %. Poids de chacune :
 part des années depuis 1991 où la pluie en a été la plus proche (table `pluies_3_mois`). Risque total : les trois risques pondérés
@@ -42,11 +41,12 @@ par ces poids ; vérifié sur 1 565 départs passés (nappe basse dans 41 % des 
 Chaque mise à jour refait les essais sur les années passées (table `nappes_essais`). Pluie des trois derniers mois, donnée en repère : 90 jours réels, face à la médiane des mêmes jours depuis 1991. Pluie minimale (table `nappes_pluie_minimale`) : plus petite quantité qui rend la nappe
 normale. Basse ou normale : au moins 2 chances sur 3 ; incertaine entre les deux. Les nombres affichés sont ceux des points de la carte.
 
-Base produite : `donnees/eau22.sqlite`.
+Base produite : `donnees/eau22.sqlite`. Résumé du jour pour le connecteur Crues 22 : `site/etat.json` (`pipeline/etat.py`).
 
 Mise à jour : `.github/workflows/maj.yml` (branche `main`), deux fois par matin, à l'heure de Paris en hiver (une heure de plus en été) :
 
-- 6 h 12 : pluie prévue du jour et restrictions du jour. ARPEGE est complet vers 4 h 35, VigiEau vers 6 h 05.
+- 6 h 12 : pluie prévue du jour et restrictions du jour. VigiEau est complet vers 6 h 05.
+  La page ouverte relit ensuite la pluie prévue chaque heure auprès du connecteur : mêmes chiffres que Crues 22 et Ruissellement22.
 - 9 h 04 : tout le reste, jusqu'à la veille. Météo-France publie la pluie et le sol de la veille à 9 h 03 (68 parutions sur 73,
   du 5 octobre au 23 décembre 2026, d'après l'historique de data.gouv.fr) ; le programme l'attend 10 minutes au plus.
   Les rivières n'attendent pas la pluie : elles ont leur propre dernier jour (`date_rivieres`).

@@ -4,6 +4,7 @@ import re
 import sqlite3
 import sys
 import unittest
+from unittest import mock
 from contextlib import closing
 from pathlib import Path
 
@@ -13,14 +14,93 @@ import pandas as pd
 RACINE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RACINE / "pipeline"))
 import construire
+import etat
 import indicateurs as ind
 import nappes as modele
 import relais
 import sources
-import territoire
 
 
 class Calculs(unittest.TestCase):
+    def lecture(self, maintenant):
+        """Lecture du connecteur : chaque heure vaut son rang, datée à sa fin."""
+        debut = int(maintenant.normalize().timestamp())
+        return {"lu_le": maintenant.isoformat(), "time": [debut + 3600 * k for k in range(144)], "points": [[48.5, -2.8], [48.51, -2.77]],
+                "pluie": [[10] * 144, list(range(144))], "communes": {"22278": 1}}
+
+    def test_pluie_du_connecteur(self):
+        midi = pd.Timestamp("2026-12-29T13:40Z")  # 14 h 40 à Paris : tranche de 12 h, soit 11 h UTC
+        r = sources.pluie_commune(self.lecture(midi), midi)
+        self.assertEqual((r["depart"], r["communes"], r["heures"].shape), ("2026-12-29T11", {"22278": 1}, (2, 102)))
+        self.assertAlmostEqual(r["heures"].iloc[1, 0], 1.2)  # heure de 11 h à 12 h UTC, datée de 12 h
+        self.assertAlmostEqual(r["grille"]["mm"].iloc[0], 102)
+
+    def test_nappe_prolongee_par_le_direct(self):
+        """Plus haut niveau de chaque jour fini, après la série journalière ; rien si les deux séries ne concordent pas."""
+        jours = pd.DataFrame({"niveau": [10.0, 10.5], "profondeur": [5.0, 4.5]}, pd.to_datetime(["2026-12-20", "2026-12-21"]))
+        mesure = lambda t, v: {"date_mesure": t, "niveau_eau_ngf": v, "profondeur_nappe": 15 - v}
+        direct = [mesure("2026-12-20T03:00:00Z", 10.0), mesure("2026-12-21T00:00:00Z", 10.2), mesure("2026-12-21T23:00:00Z", 10.504),
+                  mesure("2026-12-22T00:00:00Z", 10.6), mesure("2026-12-22T23:00:00Z", 10.9), mesure("2026-12-23T08:00:00Z", 11.0)]
+        midi = pd.Timestamp("2026-12-23T12:00Z")
+        r = sources.prolonge_nappe(jours, direct, midi)
+        self.assertEqual([str(j.date()) for j in r.index], ["2026-12-20", "2026-12-21", "2026-12-22"])
+        self.assertEqual(r["niveau"].tolist(), [10.0, 10.5, 10.9])
+        self.assertAlmostEqual(r["profondeur"].iloc[-1], 4.1)
+        self.assertEqual(len(sources.prolonge_nappe(jours, [], midi)), 2)
+        self.assertEqual(len(sources.prolonge_nappe(jours, [m | {"niveau_eau_ngf": m["niveau_eau_ngf"] + 1} for m in direct], midi)), 2)
+
+    def test_longues_series_du_connecteur(self):
+        """Séries et mailles remises comme à la source ; un jour sans mesure reste absent."""
+        r = {"lu_le": "x", "debut": "2026-12-20", "series": ["niveau", "profondeur"], "valeurs": [[10.0, None, 10.5], [5.0, None, None]], "direct": None}
+        t = sources.nappe_reprise(r)
+        self.assertEqual([str(j.date()) for j in t.index], ["2026-12-20", "2026-12-22"])
+        self.assertTrue(np.isnan(t["profondeur"].iloc[1]))
+        self.assertTrue(sources.nappe_reprise(r | {"debut": None, "valeurs": [[], []]}).empty)
+        c = {"mailles": [[1, 2], [3, 4]], "dates": ["20261220", "20261221"], "colonnes": {"SWI": [[0.5, 0.6], [0.7, None]]}}
+        s = sources.sim2_connecteur(c, {(1, 2)})
+        self.assertEqual(s.values.tolist(), [[1, 2, 20261220, 0.5], [1, 2, 20261221, 0.6], [3, 4, 20261220, 0.7]])
+        with self.assertRaises(RuntimeError):
+            sources.sim2_connecteur(c, {(9, 9)})
+
+    def test_secours_des_longues_series(self):
+        """Connecteur muet ou trop ancien : la source est lue ici, et c'est dit."""
+        vieux = json.dumps({"lu_le": str(pd.Timestamp.now("UTC") - pd.Timedelta(hours=30))}).encode()
+        for reponse in (mock.Mock(side_effect=OSError("panne")), mock.Mock(return_value=vieux)):
+            sources.lectures_directes.clear()
+            with mock.patch.object(sources, "telecharger", reponse), mock.patch.object(sources, "hydro_directe", return_value="direct"):
+                self.assertEqual(sources.hydro("J1"), "direct")
+            self.assertEqual(sources.lectures_directes, {"Rivière J1"})
+        sources.lectures_directes.clear()
+
+    def test_restrictions_du_connecteur(self):
+        """Celles du jour sont reprises ; celles d'un autre jour ne passent jamais pour celles du jour."""
+        r = {"jour": "2026-12-30", "communes": {"22001": {"AEP": "crise", "SUP": None, "SOU": None}, "22002": {"AEP": None, "SUP": None, "SOU": None, "jour": "2026-12-29"}}}
+        for jour, attendu in (("2026-12-30", "2026-12-30"), ("2026-12-31", "direct")):
+            with mock.patch.object(sources, "lire_connecteur", return_value=r), mock.patch.object(sources, "aujourd_hui", return_value=jour), \
+                    mock.patch.object(sources, "restrictions_directes", return_value={"jour": "direct"}):
+                lu = sources.restrictions()
+            self.assertEqual(lu["jour"], attendu)
+        self.assertEqual(sources.lectures_directes, {"Restrictions"})
+        sources.lectures_directes.clear()
+
+    def test_pluie_des_stations_du_connecteur(self):
+        """Jour climatologique calculé avec les heures quand le fichier du jour ne l'a pas encore."""
+        heures = pd.date_range("2026-12-24 07:00", "2026-12-25 06:00", freq="h").strftime("%Y%m%d%H").tolist()
+        r = {"postes": {"22005003": [48.5, -3.4], "29001001": [48.2, -4.0]}, "jour": {"dates": ["20261223"], "valeurs": {"22005003": [3.2]}},
+             "heure": {"dates": heures, "valeurs": {"22005003": [0.5] * 24, "29001001": [1.0] * 12 + [None] * 12}}}
+        mesures, lieux = sources.pluviometres_repris(r)
+        self.assertEqual(mesures[22005003].tolist(), [3.2, 12.0])
+        self.assertEqual(lieux.loc[29001001].tolist(), [48.2, -4.0])
+        self.assertFalse(29001001 in mesures and mesures[29001001].notna().any())  # trop d'heures manquantes
+
+    def test_pluie_du_connecteur_refusee(self):
+        midi = pd.Timestamp("2026-12-29T13:40Z")
+        vieille, trouee = self.lecture(midi - pd.Timedelta(hours=4)), self.lecture(midi)
+        trouee["pluie"][0][30] = None
+        for r in (vieille, trouee):
+            with self.assertRaises(RuntimeError):
+                sources.pluie_commune(r, midi)
+
     def test_classement(self):
         passe = range(1, 31)
         self.assertEqual([ind.classe(ind.position(v, passe)) for v in (0, 5, 15, 25, 40)], [0, 1, 2, 3, 4])
@@ -45,6 +125,14 @@ class Calculs(unittest.TestCase):
         self.assertAlmostEqual(lon, -2.76, 3)
         self.assertAlmostEqual(lat, 48.51, 3)
 
+
+    def test_carre_commun_avec_crues22(self):
+        """Chaque commune prend le carré du connecteur, même quand son centre tombe hors du département."""
+        codes, centres = sources.carres()
+        g = sources.avec_carres(pd.DataFrame({"LAMBX": [centres[0][0], 1], "LAMBY": [centres[0][1], 2], "lat": [48.0, 48.1], "lon": [-3.0, -3.1]}))
+        cles = list(zip(g["LAMBX"], g["LAMBY"]))
+        self.assertEqual((len(codes), len(cles), len(set(cles)), cles[1]), (344, len(centres) + 1, len(cles), (1, 2)))
+        self.assertTrue(set(codes.values()) <= set(cles))
 
     def test_situation_du_jour(self):
         """Une crue de fin de période se voit au jour, pas dans la moyenne de trente jours."""
@@ -170,35 +258,6 @@ class Relais(unittest.TestCase):
         def panne():
             raise OSError("stations illisibles")
         self.assertEqual(fin(panne, self.midi), 20261223)
-
-
-class Territoires(unittest.TestCase):
-    def tearDown(self):
-        territoire.choisir("22")
-
-    def test_cadre_d_un_autre_departement(self):
-        """Tout le contour tient dans la carte, centré, sans déformation ; les Côtes-d'Armor gardent leur cadre."""
-        contour = [(8.53, 41.33), (9.41, 41.33), (9.41, 42.39), (8.53, 42.39)]  # plus haut que large
-        t = territoire.choisir("2a")
-        t.cadrer(contour)
-        x, y = zip(*(construire.xy(*p) for p in contour))
-        self.assertTrue(0 < min(x) and max(x) < 1000 and 0 < min(y) and max(y) < 750)
-        self.assertAlmostEqual(min(x), 1000 - max(x), 6)
-        self.assertAlmostEqual(min(y), 750 - max(y), 6)
-        self.assertAlmostEqual((max(x) - min(x)) / (max(y) - min(y)), 0.88 * np.cos(np.radians(41.86)) / 1.06, 6)
-        self.assertEqual((t.site.name, t.base.name), ("2A", "eau2A.sqlite"))
-        t = territoire.choisir("22")
-        t.cadrer(contour)
-        self.assertEqual((t.ouest, t.nord, t.est, t.site.name), (-3.70, 48.93, -1.88, "site"))
-
-    def test_numero_refuse(self):
-        self.assertEqual(territoire.Territoire(7).code, "07")
-        for code in ("20", "96", "974", "Rennes", "75", "../22"):
-            with self.assertRaises(ValueError):
-                territoire.Territoire(code)
-
-    def test_points_du_contour(self):
-        self.assertEqual(sources.points([[[1, 2], [3, 4]], [[[5, 6]]]]), [[1, 2], [3, 4], [5, 6]])
 
 
 class NappesTroisMois(unittest.TestCase):
@@ -329,9 +388,29 @@ class Livraison(unittest.TestCase):
         for n, mini in (("rivieres", 25), ("nappes", 10), ("petits", 1)):
             self.assertGreaterEqual(len(d[n]), mini)
 
+    def test_resume_du_connecteur(self):
+        """site/etat.json dit la même chose que la page."""
+        r = json.loads((RACINE / "site" / "etat.json").read_text(encoding="utf-8"))
+        self.assertIsInstance(r.pop("lectures_directes"), list)  # propres à la collecte du jour, absents de la page
+        self.assertRegex(r.pop("restrictions_du"), r"^\d{4}-\d\d-\d\d$")
+        self.assertEqual(r, json.loads(json.dumps(etat.resume(self.d))))
+        self.assertEqual(len(r["communes"]), 344)
+        for c in r["communes"].values():
+            self.assertIn(c["riviere_proche"], r["rivieres"])
+            self.assertIn(c["nappe_proche"], r["nappes"])
+
+    def test_etat_dans_trois_mois(self):
+        e = {"d": "2026-12-21", "p": [100, 200, 300], "s": [[90], [50], [10]], "b": 90, "r": [240, 120, 3, 35]}
+        r = etat.dans_trois_mois(e, [30, 40, 30])
+        self.assertEqual([x["etat"] for x in r["selon_la_pluie"].values()], ["basse", "incertaine", "normale"])
+        self.assertEqual(r["risque_basse_pct"], 50)
+
     def test_mentions_legales(self):
         page = (RACINE / "site" / "index.html").read_text(encoding="utf-8")
-        self.assertEqual(page.count(construire.MENTIONS), 1)
+        for texte in ("<h3>Mentions légales</h3><p>Ce site est édité à titre non professionnel", "Hébergeur : Vercel Inc., 440 N Barranca Avenue",
+                      "Ce site mesure sa fréquentation avec Vercel Web Analytics, de façon anonyme et sans cookie publicitaire.",
+                      '<script defer src="/frequentation.js"></script>'):
+            self.assertEqual(page.count(texte), 1, texte)
 
     def test_prevision_par_tranches(self):
         for c in self.d["communes"]:
@@ -381,9 +460,10 @@ class Livraison(unittest.TestCase):
             self.assertEqual(niveaux, {c: tuple(n) for c, *n in b.execute("SELECT code, restriction_potable, restriction_rivieres, restriction_nappes FROM communes")})
 
     def test_nappes_dans_trois_mois(self):
-        """Risque entre 0 et 100 ; page et base identiques ; essais présents."""
+        """Risque entre 0 et 100 ; page et base identiques ; essais présents. Mesures de plus de 7 jours : aucune prévision, le reste est mis en ligne."""
         prevues = [p for p in self.d["nappes"] if p["e"]]
-        self.assertTrue(prevues)
+        ancien = (pd.Timestamp(self.d["date"]) - pd.Timestamp(self.d["date_nappes"])).days > 7
+        self.assertEqual(not prevues, ancien, self.d["date_nappes"])
         for p in prevues:
             self.assertTrue(all(0 <= s[0] <= 100 and len(s[1]) == 6 for s in p["e"]["s"]), p["n"])
             self.assertTrue(all(v > 0 for v in p["e"]["t"]), p["n"])

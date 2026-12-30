@@ -32,7 +32,7 @@ def interpole(mesures, lieux, mailles):
     m = mesures.dropna()
     s = lieux.loc[m.index]
     lat, lon = mailles["lat"].to_numpy()[:, None], mailles["lon"].to_numpy()[:, None]
-    km = 111.3 * np.hypot((lon - s["LON"].to_numpy()) / territoire.ici.etirement, lat - s["LAT"].to_numpy())
+    km = 111.3 * np.hypot((lon - s["LON"].to_numpy()) / territoire.ETIREMENT, lat - s["LAT"].to_numpy())
     rang = np.argsort(km, axis=1)[:, :6]
     poids = 1 / np.take_along_axis(km, rang, 1).clip(1)
     return (m.to_numpy()[rang] * poids).sum(1) / poids.sum(1)

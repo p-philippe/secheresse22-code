@@ -1,15 +1,11 @@
-"""Construit la base et la page d'un département à partir des bases ouvertes.
-
-Côtes-d'Armor : donnees/eau22.sqlite et site/. Autre département, le 35 par exemple : donnees/eau35.sqlite et sites/35/.
+"""Construit la base (donnees/eau22.sqlite) et la page (site/) à partir des bases ouvertes.
 
     python pipeline/construire.py            # réutilise le cache
     python pipeline/construire.py --maj      # retélécharge les données récentes
-    python pipeline/construire.py --maj --departement 35
 """
 import argparse
 import json
 import re
-import shutil
 import sqlite3
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import closing
@@ -17,6 +13,7 @@ from contextlib import closing
 import numpy as np
 import pandas as pd
 
+import etat
 import indicateurs as ind
 import nappes as modele
 import sources
@@ -38,8 +35,8 @@ CREATE TABLE previsions (commune TEXT, debut TEXT, mm REAL, PRIMARY KEY (commune
 
 
 def xy(lon, lat):
-    t = territoire.ici
-    return (lon - t.ouest) * t.echelle, (t.nord - lat) * t.echelle * t.etirement
+    t = territoire
+    return (lon - t.OUEST) * t.ECHELLE, (t.NORD - lat) * t.ECHELLE * t.ETIREMENT
 
 
 def trace(lignes, pas=1.0, ferme=True):
@@ -65,7 +62,7 @@ def lignes(g):
 
 
 def longueur_km(g):
-    return sum(float(np.hypot(np.diff(a[:, 0]) * 111.3 / territoire.ici.etirement, np.diff(a[:, 1]) * 111.3).sum()) for a in (np.array(l)[:, :2] for l in lignes(g)))
+    return sum(float(np.hypot(np.diff(a[:, 0]) * 111.3 / territoire.ETIREMENT, np.diff(a[:, 1]) * 111.3).sum()) for a in (np.array(l)[:, :2] for l in lignes(g)))
 
 
 def point(lon, lat, **reste):
@@ -75,17 +72,22 @@ def point(lon, lat, **reste):
 
 def proche(t, lon, lat):
     """Numéro du point de grille le plus proche."""
-    return int(((t["lon"] - lon) ** 2 / territoire.ici.etirement ** 2 + (t["lat"] - lat) ** 2).to_numpy().argmin())
+    return int(((t["lon"] - lon) ** 2 / territoire.ETIREMENT ** 2 + (t["lat"] - lat) ** 2).to_numpy().argmin())
 
 
 def bloc_communes(collecte):
     grille, prev = collecte["mailles"]["mailles"], collecte["prevision"]["grille"]
+    # Les villes des secteurs de Crues 22 prennent le point de leur secteur : même chiffre sur les deux sites.
+    villes = collecte["prevision"].get("communes", {})
+    reste = prev.drop(list(villes.values()))
+    rang, carre = {cle: i for i, cle in enumerate(zip(grille["LAMBX"], grille["LAMBY"]))}, sources.carres()[0]
     sortie = []
     for c in collecte["communes"]:
         lon, lat = c["centre"]["coordinates"]
+        g = villes.get(c["code"], reste.index[proche(reste, lon, lat)])
         sortie.append(point(lon, lat, c=c["code"], n=c["nom"], h=c.get("population") or 0, d=trace(anneaux(c["contour"]), 0.4),
-                            m=proche(grille, lon, lat), p=round(float(prev["mm"].iloc[proche(prev, lon, lat)]), 1), g=proche(prev, lon, lat),
-                            r=ind.restrictions(collecte["restrictions"].get(c["code"], {}))))
+                            m=rang[carre[c["code"]]] if carre.get(c["code"]) in rang else proche(grille, lon, lat), p=round(float(prev["mm"].iloc[g]), 1), g=int(g),
+                            r=ind.restrictions(collecte["restrictions"]["communes"].get(c["code"], {}))))
     return sortie
 
 
@@ -178,20 +180,22 @@ def calculer(collecte):
     date = pd.Timestamp(str(recent["DATE"].max()))
     mois = pd.concat(v for n, v in collecte.items() if n.startswith("mois_"))
     prevu = ind.tranches(collecte["prevision"]["heures"], collecte["prevision"]["depart"])
-    communes = bloc_communes(collecte)
+    communes, prev = bloc_communes(collecte), collecte["prevision"]["grille"]
     date_rivieres = dernier_jour([x for n, x in collecte.items() if n.startswith("hydro_")], date)
     rivieres, nappes = bloc_stations(collecte, mois, date, date_rivieres)
     date_petits, petits = bloc_petits(collecte)
+    date_nappes = max((x["niveau"][:date].dropna().index[-1] for n, x in collecte.items() if n.startswith("nappe_") and x["niveau"][:date].notna().any()), default=None)
     eaux = [f for f in collecte["cours_eau"] if f["geometry"] and f["properties"]["TopoOH"] and longueur_km(f["geometry"]) >= 18]
-    d = {"date": str(date.date()), "sim2": str(pd.Timestamp(collecte["sim2"]).date()), "date_rivieres": str(date_rivieres.date()), "periodes": [str(p) for p in ind.periodes(date)] + ["30j", "jour"], "communes": communes,
+    d = {"date": str(date.date()), "sim2": str(pd.Timestamp(collecte["sim2"]).date()), "date_rivieres": str(date_rivieres.date()), "date_nappes": date_nappes and str(date_nappes.date()), "periodes": [str(p) for p in ind.periodes(date)] + ["30j", "jour"], "communes": communes,
          "mailles": ind.ciel(mois, recent, collecte["pluie_jours"], collecte["mailles"]["mailles"], date),
          "rivieres": rivieres, "nappes": nappes, "essais": bilan_essais(nappes), "chances": bilan_pluies(nappes),
          "petits": petits, "date_petits": date_petits,
-         "prevision": collecte["prevision"]["depart"],
+         "prevision": collecte["prevision"]["depart"], "prevision_lue": collecte["prevision"].get("lu"),
          "tranches": [t.strftime("%Y-%m-%dT%H") for t in prevu.columns],
          "voisins": "".join(trace(anneaux(f["geometry"]), 1.5) for f in collecte["voisins"]),
          "eaux": "".join(trace(lignes(f["geometry"]), 1.5, False) for f in eaux)}
     utiles = sorted({c["g"] for c in communes})
+    d["points"] = [[round(float(prev[k].iloc[i]), 2) for k in ("lat", "lon")] for i in utiles]
     d["pluies"] = [[round(float(v), 1) for v in prevu.iloc[i]] for i in utiles]
     for c in communes:
         c["g"] = utiles.index(c["g"])
@@ -199,12 +203,12 @@ def calculer(collecte):
 
 
 def lonlat(p):
-    t = territoire.ici
-    return t.ouest + p["x"] / t.echelle, t.nord - p["y"] / t.echelle / t.etirement
+    t = territoire
+    return t.OUEST + p["x"] / t.ECHELLE, t.NORD - p["y"] / t.ECHELLE / t.ETIREMENT
 
 
 def ecrire_base(d, grille):
-    chemin = territoire.ici.base
+    chemin = territoire.BASE
     chemin.parent.mkdir(exist_ok=True)
     chemin.unlink(missing_ok=True)
     lieux, mesures = [], []
@@ -234,42 +238,27 @@ def ecrire_base(d, grille):
     return len(mesures)
 
 
-# Propres à eau22.vercel.app : la copie d'un autre département a son éditeur et son hébergeur, à indiquer par lui.
-MENTIONS = ("<h3>Mentions légales</h3><p>Ce site est édité à titre non professionnel par un particulier, qui a choisi de rester anonyme comme la loi le permet. "
-            "Hébergeur : Vercel Inc., 440 N Barranca Avenue #4133, Covina, CA 91723, États-Unis. Pour toute remarque : bouton « Votre avis ».</p>")
-
-
 def ecrire_page(texte):
-    """Remplit le modèle web/page.html ; un autre département reçoit aussi les icônes et les réglages du site."""
-    ici, modele_page = territoire.ici, (territoire.RACINE / "web" / "page.html").read_text(encoding="utf-8")
-    sortie = modele_page.replace("__NUMERO__", ici.code).replace("__NOM__", ici.nom)
-    sortie = sortie.replace("__MENTIONS__", MENTIONS if ici.code == "22" else "")
-    sortie = sortie.replace("/*DONNEES*/null", texte.replace("</", "<\\/"))
-    ici.site.mkdir(parents=True, exist_ok=True)
-    (ici.site / "index.html").write_text(sortie, encoding="utf-8")
-    if ici.code != "22":
-        for fichier in ("favicon.ico", "favicon.svg", "apple-touch-icon.png", "vercel.json"):
-            shutil.copy(territoire.RACINE / "site" / fichier, ici.site)
+    """Remplit le modèle web/page.html."""
+    sortie = (territoire.RACINE / "web" / "page.html").read_text(encoding="utf-8").replace("/*DONNEES*/null", texte.replace("</", "<\\/"))
+    (territoire.SITE / "index.html").write_text(sortie, encoding="utf-8")
     return len(sortie)
 
 
 def main():
     options = argparse.ArgumentParser(description=__doc__)
     options.add_argument("--maj", action="store_true", help="retélécharge les données récentes")
-    options.add_argument("--departement", default="22", help="numéro du département de métropole (22 par défaut)")
     choix = options.parse_args()
-    try:
-        ici = territoire.choisir(choix.departement)
-    except ValueError as e:
-        options.error(str(e))
     collecte = sources.tout_collecter(choix.maj)
-    ici.nom = collecte["nom"]
     d = calculer(collecte)
     print(f"Base : {ecrire_base(d, collecte['mailles']['mailles'])} mesures")
     for p in d["nappes"]:
         del p["essais"], p["parts"]  # la page n'en montre que le bilan
     texte = json.dumps(d, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    print(f"Page : {ecrire_page(texte) // 1024} Ko, dans {ici.site.relative_to(territoire.RACINE)}/")
+    # Lu par le connecteur Crues 22. restrictions_du : date des arrêtés lus ; lectures_directes : ce que le connecteur n'a pas donné ce jour.
+    resume = etat.resume(d) | {"restrictions_du": collecte["restrictions"]["jour"], "lectures_directes": sorted(sources.lectures_directes)}
+    (territoire.SITE / "etat.json").write_text(json.dumps(resume, ensure_ascii=False, separators=(",", ":"), allow_nan=False), encoding="utf-8")
+    print(f"Page : {ecrire_page(texte) // 1024} Ko, dans site/")
 
 
 if __name__ == "__main__":

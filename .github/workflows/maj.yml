@@ -8,13 +8,16 @@ on:
         type: boolean
         default: false
   schedule:  # secours : GitHub part avec des heures de retard ou saute des départs, le premier utile suffit
-    - cron: "23 */2 * * *"
-  pull_request:
+    - cron: "23 5,9,13 * * *"
+  pull_request:  # rien à contrôler pour un texte seul (README, licence)
+    paths: ["pipeline/**", "web/**", "site/**", "tests/**", "donnees/**", "requirements.txt", ".github/workflows/maj.yml"]
 
 permissions:
   contents: write
 
-concurrency: donnees-${{ github.ref }}
+concurrency:
+  group: donnees-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}  # un nouvel envoi remplace le contrôle en cours
 
 jobs:
   maj:
@@ -26,6 +29,17 @@ jobs:
       SIM2: https://meteofrance.s3.sbg.io.cloud.ovh.net/data/REF_CC/SIM/QUOT_SIM2_latest.csv.gz
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: page
+        name: Page seule modifiée ?
+        # Proposition qui ne touche pas au calcul et livre la page déjà construite : l'ouvrir suffit, sans tout recalculer.
+        if: github.event_name == 'pull_request'
+        run: |
+          touche() { ! git diff --quiet HEAD^1 HEAD -- "$@"; }
+          if touche pipeline requirements.txt donnees tests/test_modele.py .github/workflows/maj.yml; then exit 0; fi
+          if touche web && ! touche site/index.html; then exit 0; fi
+          echo "seule=1" >> "$GITHUB_OUTPUT"
       - id: fait
         name: Déjà fait aujourd'hui ?
         if: github.event_name == 'schedule'
@@ -46,19 +60,19 @@ jobs:
           done
           echo "::warning::Pluie de la veille pas encore parue"
       - uses: actions/setup-python@v5
-        if: "!steps.fait.outputs.oui"
+        if: "!steps.fait.outputs.oui && !steps.page.outputs.seule"
         with:
           python-version: "3.13"
           cache: pip
       - id: mois
         run: echo "mois=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
-        if: "!steps.fait.outputs.oui"
+        if: "!steps.fait.outputs.oui && !steps.page.outputs.seule"
         with:
           path: donnees/cache
           key: bases-${{ steps.mois.outputs.mois }}-${{ hashFiles('pipeline/sources.py') }}
       - name: Collecte, calcul, contrôle
-        if: "!steps.fait.outputs.oui"
+        if: "!steps.fait.outputs.oui && !steps.page.outputs.seule"
         run: |
           pip install -q -r requirements.txt
           python pipeline/construire.py --maj
@@ -73,7 +87,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add site/index.html donnees/eau22.sqlite
+          git add site/index.html site/etat.json donnees/eau22.sqlite
           git diff --cached --quiet && exit 0
           git commit -q -m "Données du $(date -u +%F)"
           git push
