@@ -22,7 +22,7 @@ concurrency:
 jobs:
   maj:
     # Départs programmés : dépôt du site seulement. Ailleurs, créer la variable MISE_A_JOUR = oui pour les activer.
-    if: github.event_name != 'schedule' || github.repository == 'p-philippe/secheresse22' || vars.MISE_A_JOUR == 'oui'
+    if: github.event_name != 'schedule' || github.repository == 'p-philippe/secheresse22-code' || vars.MISE_A_JOUR == 'oui'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     env:
