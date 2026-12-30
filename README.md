@@ -58,7 +58,7 @@ SIM2 en retard (`pipeline/relais.py`) : la pluie des stations de Météo-France 
 heure) prolonge le dernier fichier, sept jours au plus, et l'humidité du sol est calculée avec cette pluie. La page dit que ces jours
 sont provisoires (`sim2` : dernier jour du vrai fichier). Dès que SIM2 reparaît, il les remplace. Essais : en tête du fichier.
 
-Site : dossier `site/`, hébergé sur Vercel. `site/index.html` est produit par la commande ci-dessus.
+Site : dossier `site/`, hébergé sur Vercel. Chaque envoi sur `main` le met en ligne. `site/index.html` est produit par la commande ci-dessus.
 Avis : `site/api/avis.js`, anonymes, gardés 12 mois dans un espace privé. Pour les relire, ouvrir
 `/api/avis` à l'adresse technique du déploiement (connexion Vercel demandée).
 
