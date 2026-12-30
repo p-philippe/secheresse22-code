@@ -28,7 +28,8 @@ la date. Licences relevées le 24 décembre 2026.
 |---|---|---|
 | Pluie, évaporation et humidité du sol (SIM2) | Météo-France | Licence ouverte 2.0 |
 | Pluie des stations (données climatologiques de base), quand SIM2 est en retard | Météo-France | Licence ouverte 2.0 |
-| Pluie prévue (ARPEGE 0,1°) | Météo-France | Licence ouverte 2.0 |
+| Pluie prévue (Open-Meteo, mode automatique) | Open-Meteo, d'après Météo-France et d'autres services météo | CC BY 4.0 |
+| Pluie prévue de secours (ARPEGE 0,1°) | Météo-France | Licence ouverte 2.0 |
 | Restrictions d'eau (VigiEau) | Ministère de la Transition écologique | Licence ouverte 2.0 |
 | Cours d'eau (BD Topage) | Système d'information sur l'eau (Sandre, IGN, OFB) | Licence ouverte 2.0 |
 | Rivières, nappes, ruisseaux (Hub'Eau : hydrométrie, piézométrie, ONDE) | Système d'information sur l'eau (BRGM, OFB, services de l'État) | Licence non précisée sur la fiche de l'API ; data.gouv.fr applique par défaut la Licence ouverte 2.0 |
