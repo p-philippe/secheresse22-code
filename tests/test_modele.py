@@ -4,6 +4,7 @@ import re
 import sqlite3
 import sys
 import unittest
+import urllib.error
 from unittest import mock
 from contextlib import closing
 from pathlib import Path
@@ -71,6 +72,15 @@ class Calculs(unittest.TestCase):
                 self.assertEqual(sources.hydro("J1"), "direct")
             self.assertEqual(sources.lectures_directes, {"Rivière J1"})
         sources.lectures_directes.clear()
+
+    def test_annee_pas_encore_publiee(self):
+        """Début d'année : ni le connecteur ni Météo-France n'ont le fichier, ce n'est pas une lecture directe."""
+        absent = mock.Mock(side_effect=urllib.error.HTTPError("x", 404, "Not Found", {}, None))
+        sources.lectures_directes.clear()
+        with mock.patch.object(sources, "telecharger", absent):
+            self.assertIsNone(sources.si_publie(sources.ciel, 2027, (0, 1, 0, 1), set()))
+        self.assertEqual(absent.call_count, 2)
+        self.assertEqual(sources.lectures_directes, set())
 
     def test_restrictions_du_connecteur(self):
         """Celles du jour sont reprises ; celles d'un autre jour ne passent jamais pour celles du jour."""
