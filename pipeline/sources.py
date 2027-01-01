@@ -56,8 +56,9 @@ def par_connecteur(nom, reprise, directe):
         return reprise()
     except Exception as e:
         print(f"{nom} : lecture directe, connecteur non repris ({e})")
+        valeur = directe()  # source sans ce fichier non plus (404, année pas encore publiée) : rien n'a été lu ici, rien à signaler
         lectures_directes.add(nom)
-        return directe()
+        return valeur
 
 
 def lire_connecteur(quoi, **parametres):
